@@ -1,0 +1,30 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# PyInstaller 打包产物
+_build/
+dist/
+*.spec
+
+# 编译产物与运行时错误日志（ exe 请通过 GitHub Releases 发布，不提交到仓库）
+*.exe
+error.log
+
+# 测试/处理生成的临时图片
+*_inflated.*
+*.tmp
+
+# IDE 与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地一键推送脚本（含个人仓库地址，不提交）
+*推送到GitHub.bat
