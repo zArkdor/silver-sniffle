@@ -10,13 +10,16 @@ from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem,
-    QTextEdit, QVBoxLayout, QWidget,
+    QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QTabWidget,
+    QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from image_inflate import (
     ImageInflateError, InflateResult, SUPPORTED_EXTS, compute_target_size,
     detect_format, inflate_file,
+)
+from stego import (
+    StegoError, StegoResult, extract_bytes, extract_text, hide_bytes, hide_text,
 )
 
 MODE_KEY = {
@@ -120,8 +123,10 @@ class MainWindow(QMainWindow):
         self._refresh_preview()
 
     def _build_ui(self):
+        tabs = QTabWidget()
+        self.setCentralWidget(tabs)
         root = QWidget()
-        self.setCentralWidget(root)
+        tabs.addTab(root, "无损扩容")
         v = QVBoxLayout(root)
         v.setContentsMargins(20, 18, 20, 16)
         v.setSpacing(12)
@@ -239,7 +244,136 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.start_btn)
         footer.addStretch()
         v.addLayout(footer)
+        self._build_stego_tab(tabs)
         self._apply_style()
+
+    def _build_stego_tab(self, tabs: QTabWidget):
+        """新增标签页：加密容器隐藏 / 密码提取（不触碰无损扩容页任何控件）。"""
+        page = QWidget()
+        tabs.addTab(page, "加密隐写")
+        v = QVBoxLayout(page)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(12)
+
+        title = QLabel("加密容器隐藏")
+        title.setObjectName("appTitle")
+        desc = QLabel(
+            "用密码把文字或文件加密后隐藏进图片，画面像素与原始编码数据完全不动；"
+            "只有输入正确密码才能提取。与「无损扩容」互不干扰，可叠加使用。"
+        )
+        desc.setObjectName("appDesc")
+        desc.setWordWrap(True)
+        v.addWidget(title)
+        v.addWidget(desc)
+
+        # ---------- 隐藏区 ----------
+        gb_hide = QGroupBox("隐藏信息")
+        h = QVBoxLayout(gb_hide)
+
+        def path_row(label, placeholder):
+            row = QHBoxLayout()
+            ed = QLineEdit()
+            ed.setPlaceholderText(placeholder)
+            btn = QPushButton("浏览…")
+            btn.setObjectName("toolBtn")
+            row.addWidget(QLabel(label))
+            row.addWidget(ed, 1)
+            row.addWidget(btn)
+            return row, ed, btn
+
+        row, self.stego_cover, btn = path_row("载体图片：", "选择一张 JPG/PNG/… 图片…")
+        btn.clicked.connect(lambda: self._pick_single(self.stego_cover, "选择载体图片", FILE_FILTER))
+        h.addLayout(row)
+
+        kind_row = QHBoxLayout()
+        self.stego_kind_text = QRadioButton("隐藏文字")
+        self.stego_kind_file = QRadioButton("隐藏文件")
+        self.stego_kind_text.setChecked(True)
+        kind_row.addWidget(self.stego_kind_text)
+        kind_row.addWidget(self.stego_kind_file)
+        kind_row.addStretch()
+        h.addLayout(kind_row)
+
+        self.stego_text = QPlainTextEdit()
+        self.stego_text.setPlaceholderText("输入要隐藏的文字…")
+        self.stego_text.setFixedHeight(66)
+        h.addWidget(self.stego_text)
+
+        row, self.stego_secret_file, self.stego_secret_btn = path_row(
+            "隐藏文件：", "选择要隐藏的文件（任意格式）…"
+        )
+        self.stego_secret_btn.clicked.connect(
+            lambda: self._pick_single(self.stego_secret_file, "选择要隐藏的文件", "所有文件 (*.*)")
+        )
+        self.stego_secret_file.setEnabled(False)
+        self.stego_secret_btn.setEnabled(False)
+        self.stego_text.setEnabled(True)
+        h.addLayout(row)
+        toggle = lambda: (
+            self.stego_text.setEnabled(self.stego_kind_text.isChecked()),
+            self.stego_secret_file.setEnabled(self.stego_kind_file.isChecked()),
+            self.stego_secret_btn.setEnabled(self.stego_kind_file.isChecked()),
+        )
+        self.stego_kind_text.toggled.connect(toggle)
+        self.stego_kind_file.toggled.connect(toggle)
+
+        pw_row = QHBoxLayout()
+        self.stego_password = QLineEdit()
+        self.stego_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.stego_password.setPlaceholderText("设置提取密码（必填）")
+        pw_row.addWidget(QLabel("密码："))
+        pw_row.addWidget(self.stego_password, 1)
+        h.addLayout(pw_row)
+
+        hide_footer = QHBoxLayout()
+        self.stego_hide_btn = QPushButton("开始隐藏")
+        self.stego_hide_btn.setObjectName("primaryBtn")
+        self.stego_hide_btn.clicked.connect(self.stego_hide)
+        hide_footer.addStretch()
+        hide_footer.addWidget(self.stego_hide_btn)
+        hide_footer.addStretch()
+        h.addLayout(hide_footer)
+        v.addWidget(gb_hide)
+
+        # ---------- 提取区 ----------
+        gb_ext = QGroupBox("提取信息")
+        e = QVBoxLayout(gb_ext)
+        row, self.stego_extract_src, btn = path_row("隐写图片：", "选择含隐藏信息的图片…")
+        btn.clicked.connect(lambda: self._pick_single(self.stego_extract_src, "选择隐写图片", FILE_FILTER))
+        e.addLayout(row)
+
+        e_pw = QHBoxLayout()
+        self.stego_extract_pw = QLineEdit()
+        self.stego_extract_pw.setEchoMode(QLineEdit.EchoMode.Password)
+        self.stego_extract_pw.setPlaceholderText("输入提取密码")
+        e_pw.addWidget(QLabel("密码："))
+        e_pw.addWidget(self.stego_extract_pw, 1)
+        e.addLayout(e_pw)
+
+        ext_kind = QHBoxLayout()
+        self.stego_out_text = QRadioButton("提取为文字")
+        self.stego_out_file = QRadioButton("提取为文件")
+        self.stego_out_text.setChecked(True)
+        ext_kind.addWidget(self.stego_out_text)
+        ext_kind.addWidget(self.stego_out_file)
+        ext_kind.addStretch()
+        e.addLayout(ext_kind)
+
+        ext_footer = QHBoxLayout()
+        self.stego_extract_btn = QPushButton("开始提取")
+        self.stego_extract_btn.setObjectName("primaryBtn")
+        self.stego_extract_btn.clicked.connect(self.stego_extract)
+        ext_footer.addStretch()
+        ext_footer.addWidget(self.stego_extract_btn)
+        ext_footer.addStretch()
+        e.addLayout(ext_footer)
+        v.addWidget(gb_ext)
+
+        self.stego_log = QTextEdit()
+        self.stego_log.setReadOnly(True)
+        self.stego_log.setFixedHeight(130)
+        v.addWidget(self.stego_log, 1)
+        self.stego_log.append("提示：密码请妥善保存，遗忘后无法恢复隐藏内容。")
 
     def _apply_style(self):
         self.setStyleSheet("""
@@ -271,8 +405,12 @@ class MainWindow(QMainWindow):
             QProgressBar { background: #141620; border: 1px solid #343952; border-radius: 5px;
                            text-align: center; height: 20px; color: #dfe3ff; }
             QProgressBar::chunk { background: #5b6cff; border-radius: 4px; }
-            QTextEdit { background: #141620; border: 1px solid #343952; border-radius: 6px; color: #c8cde6; }
+            QTextEdit, QPlainTextEdit { background: #141620; border: 1px solid #343952; border-radius: 6px; color: #c8cde6; }
             QRadioButton, QCheckBox { spacing: 8px; }
+            QTabWidget::pane { border: 1px solid #343952; border-radius: 8px; }
+            QTabBar::tab { background: #232638; color: #9aa0bc; padding: 9px 24px;
+                           border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 4px; }
+            QTabBar::tab:selected { background: #2f3557; color: #f5f6ff; font-weight: 600; }
         """)
 
     def _append_log(self, text: str):
@@ -462,6 +600,88 @@ class MainWindow(QMainWindow):
         if self.thread:
             self.thread.quit()
             self.thread.wait(1000)
+
+    # ---------------------- 加密隐写页槽函数 ----------------------
+    def _pick_single(self, line_edit: QLineEdit, caption: str, filt: str):
+        path, _ = QFileDialog.getOpenFileName(self, caption, "", filt)
+        if path:
+            line_edit.setText(path)
+
+    def _stego_log(self, text: str):
+        self.stego_log.append(text)
+
+    def _next_stego_dst(self, cover: Path) -> Path:
+        idx = 0
+        while True:
+            name = f"{cover.stem}_hidden" + (f"_{idx}" if idx else "") + cover.suffix
+            cand = cover.parent / name
+            if not cand.exists() and cand != cover:
+                return cand
+            idx += 1
+
+    def stego_hide(self):
+        cover = Path(self.stego_cover.text().strip())
+        pw = self.stego_password.text()
+        if not cover.is_file():
+            QMessageBox.information(self, "提示", "请先选择载体图片。")
+            return
+        if not pw:
+            QMessageBox.information(self, "提示", "请设置提取密码。")
+            return
+        try:
+            if self.stego_kind_text.isChecked():
+                secret = self.stego_text.toPlainText().encode("utf-8")
+                if not secret:
+                    QMessageBox.information(self, "提示", "请输入要隐藏的文字。")
+                    return
+            else:
+                sf = Path(self.stego_secret_file.text().strip())
+                if not sf.is_file():
+                    QMessageBox.information(self, "提示", "请选择要隐藏的文件。")
+                    return
+                secret = sf.read_bytes()
+            dst = self._next_stego_dst(cover)
+            r = hide_bytes(cover, dst, secret, pw)
+            assert r.pixel_identical and r.stream_identical
+            self._stego_log(
+                f"[隐藏成功] {cover.name} → {dst.name} ({fmt_size(r.original_size)} → "
+                f"{fmt_size(r.new_size)}) | 隐藏 {fmt_size(r.secret_size)} | {r.blocks_added} 块 | 像素一致"
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._stego_log(f"[隐藏失败] {exc}")
+            QMessageBox.warning(self, "隐藏失败", str(exc))
+
+    def stego_extract(self):
+        src = Path(self.stego_extract_src.text().strip())
+        pw = self.stego_extract_pw.text()
+        if not src.is_file():
+            QMessageBox.information(self, "提示", "请先选择隐写图片。")
+            return
+        if not pw:
+            QMessageBox.information(self, "提示", "请输入提取密码。")
+            return
+        try:
+            data = extract_bytes(src, pw)
+            if self.stego_out_text.isChecked():
+                text = data.decode("utf-8")
+                self._stego_log(f"[提取成功] 文字内容（{len(data)} 字节）：\n{text}")
+            else:
+                out, _ = QFileDialog.getSaveFileName(
+                    self, "保存提取的文件", str(src.with_name(src.stem + "_extracted.bin")),
+                    "所有文件 (*.*)",
+                )
+                if not out:
+                    return
+                Path(out).write_bytes(data)
+                self._stego_log(
+                    f"[提取成功] 已保存 {fmt_size(len(data))} 到 {Path(out).name}"
+                )
+        except StegoError as exc:
+            self._stego_log(f"[提取失败] {exc}")
+            QMessageBox.warning(self, "提取失败", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self._stego_log(f"[提取失败] {exc}")
+            QMessageBox.warning(self, "提取失败", str(exc))
 
 
 def _install_excepthook():
